@@ -1,7 +1,6 @@
 /.phpunit.cache
 /vendor/
-/public/hot
-/public/storage
+/public/
 /storage/*.key
 /storage/pail
 .env.production
