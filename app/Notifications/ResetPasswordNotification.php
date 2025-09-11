@@ -35,7 +35,9 @@ class ResetPasswordNotification extends Notification
     public function toMail($notifiable)
     {
         // URL aplikasi frontend (ganti dengan domain frontend Anda)
-        $resetUrl = env('FRONTEND_URL', 'http://your-frontend.com') . '/reset-password?token=' . $this->token . '&email=' . $notifiable->email;
+        $frontendUrl = env('FRONTEND_URL', 'http://your-frontend.com');
+        $frontendUrl = rtrim($frontendUrl, '/');
+        $resetUrl = $frontendUrl . '/reset-password?token=' . $this->token . '&email=' . $notifiable->email;
 
         return (new MailMessage)
             ->subject('Reset Password')
