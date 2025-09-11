@@ -147,7 +147,7 @@ class SiswaController extends Controller
             $query->where('kelas', $kelas);
         }
 
-        $wargaTels = $query->paginate(10, ['*'], 'data-siswa');
+        $wargaTels = $query->paginate(10, ['*'], 'data-siswa')->withQueryString();
         return view('Main.Components.data-siswa', compact('wargaTels'));
     }
     

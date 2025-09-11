@@ -206,7 +206,7 @@ Route::prefix('admin')->middleware(['auth:admin', 'check.admin.membership'])->gr
             });
         }
     
-        $akunSiswa = $query2->paginate(10, ['*'], 'akun-siswa');
+        $akunSiswa = $query2->paginate(10, ['*'], 'akun-siswa')->withQueryString();
     
         return view('Main.Components.akun-siswa', compact('akunSiswa'));
     })->name('akun.siswa');

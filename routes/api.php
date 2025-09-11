@@ -183,23 +183,32 @@ Route::middleware('auth:sanctum')->get('/getMyAccount/{id}', function($id){
     ], 200);
 });
 
-Route::post('/validate-acc', function (Request $request) {
-    $id = $request->input('id');
-    $user = User::with('warga_tels')->where('rfid_id', $id)->first();
+// Route::post('/validate-acc', function (Request $request) {
+//     $id = $request->input('id');
+//     $user = User::with('warga_tels')->where('rfid_id', $id)->first();
 
-    if($user){
-        return response()->json([
-            'status' => 'success',
-            'data' => $user,
-            'profile' => env('APP_URL') . 'storage/profile/' . $user->warga_tels->foto_profile,
-        ]);
-    }else{
-        return response()->json([
-            'status' => 'failed',
-            'message' => 'Data kartu Anda tidak terdaftar...'
-        ]);
-    }
-});
+//     if ($user) {
+//         // Buat URL sementara (5 menit berlaku)
+//         $profileUrl = null;
+//         if ($user->warga_tels && $user->warga_tels->foto_profile) {
+//             $profileUrl = Storage::disk('s3')->temporaryUrl(
+//                 'profile/' . $user->warga_tels->foto_profile,
+//                 now()->addMinutes(5)
+//             );
+//         }
+
+//         return response()->json([
+//             'status' => 'success',
+//             'data' => $user,
+//             'profile' => $profileUrl,
+//         ]);
+//     } else {
+//         return response()->json([
+//             'status' => 'failed',
+//             'message' => 'Data kartu Anda tidak terdaftar...'
+//         ]);
+//     }
+// });
 
 Route::post('/send-leave-document', function(Request $request){
     try {
@@ -253,6 +262,234 @@ Route::post('/send-leave-document', function(Request $request){
             'message' => 'Pengiriman dokumen izin gagal...'
         ]);
     }
+});
+
+Route::post('/absensi', function (Request $request) {
+    $rfid = trim((string) $request->id);
+    $mode = $request->input('mode'); // "masuk" atau "keluar"
+
+    $user = User::with('warga_tels')->where('rfid_id', $rfid)->first();
+
+    if (!$user) {
+        return response()->json([
+            'status' => 'failed',
+            'message' => 'Pengguna tidak ditemukan.'
+        ]);
+    }
+
+    // === HANDLE FOTO PROFIL ===
+    $profileUrl = null;
+    if ($user->warga_tels && $user->warga_tels->foto_profile) {
+        $path = 'profile/' . $user->warga_tels->foto_profile;
+
+        if (Storage::disk('s3')->exists($path)) {
+            $profileUrl = Storage::disk('s3')->temporaryUrl($path, now()->addMinutes(5));
+        } else {
+            // fallback ke public/images/default.jpg di server
+            $profileUrl = asset('images/default.jpg');
+        }
+    } else {
+        $profileUrl = asset('images/default.jpg');
+    }
+    
+    $today = Carbon::today()->toDateString();
+    $hari = Hari::where('bulan', Carbon::now()->month)
+        ->where('tahun', Carbon::now()->year)
+        ->first();
+
+    if (!$hari) {
+        return response()->json([
+            'status' => 'failed',
+            'message' => 'Data hari untuk bulan ini tidak ditemukan.'
+        ]);
+    }
+
+    $libur = $hari->hari_libur;
+    $produktif = $hari->hari_produktif;
+    $tambahan = $hari->hari_tambahan;
+    $now = Carbon::now();
+    $token = Illuminate\Support\Str::random(40);
+
+    // Kalau libur
+    if (in_array($today, $libur)) {
+        return response()->json([
+            'status' => 'libur',
+            'message' => 'Hari ini adalah hari libur.',
+            'data'   => $user,
+            'profile'=> $profileUrl
+        ]);
+    }
+
+    // === MODE MASUK ===
+    if ($mode === 'masuk') {
+        $presence = Presence::where('nis', $user->nis)
+            ->whereDate('time_masuk', $today)
+            ->first();
+
+        if ($presence) {
+            return response()->json([
+                'status' => 'failed',
+                'message' => 'Anda sudah melakukan absensi masuk.',
+                'data'   => $user,
+                'profile'=> $profileUrl
+            ]);
+        }
+
+        if (in_array($today, $produktif)) {
+            $batasTerlambat = Carbon::today()
+                ->addHours((int) env('BATAS_TERLAMBAT_JAM', 7))
+                ->addMinutes((int) env('BATAS_TERLAMBAT_MENIT', 0));
+
+            if ($now->greaterThan($batasTerlambat)) {
+                LateEntry::create([
+                    'nis' => $user->nis,
+                    'rfid_id' => $user->rfid_id,
+                    'time' => $now,
+                    'type' => 'Presensi Masuk',
+                    'token' => $token
+                ]);
+
+                return response()->json([
+                    'status' => 'late',
+                    'redirect_url' => url('/late-arrival?token=' . $token),
+                    'message' => 'Anda terlambat, silakan isi form keterlambatan.',
+                    'data'   => $user,
+                    'profile'=> $profileUrl
+                ]);
+            } else {
+                Presence::create([
+                    'nis' => $user->nis,
+                    'time_masuk' => $now,
+                    'status' => 'Hadir'
+                ]);
+
+                return response()->json([
+                    'status' => 'success',
+                    'message' => 'Absensi masuk berhasil.',
+                    'data'   => $user,
+                    'profile'=> $profileUrl
+                ]);
+            }
+        } elseif (in_array($today, $tambahan)) {
+            LateEntry::create([
+                'nis' => $user->nis,
+                'rfid_id' => $user->rfid_id,
+                'time' => $now,
+                'type' => 'Presensi Masuk',
+                'token' => $token
+            ]);
+
+            return response()->json([
+                'status' => 'non_productive',
+                'redirect_url' => url('/reason-coming?token=' . $token),
+                'message' => 'Silakan isi form alasan hadir di hari Non-Produktif.',
+                'data'   => $user,
+                'profile'=> $profileUrl
+            ]);
+        }
+    }
+
+    // === MODE KELUAR ===
+    if ($mode === 'keluar') {
+        $presence = Presence::where('nis', $user->nis)
+            ->whereDate('time_masuk', $today)
+            ->first();
+
+        if (!$presence) {
+            return response()->json([
+                'status' => 'failed',
+                'message' => 'Anda belum melakukan absensi masuk.',
+                'data'   => $user,
+                'profile'=> $profileUrl
+            ]);
+        }
+
+        if ($presence->time_keluar !== null) {
+            return response()->json([
+                'status' => 'failed',
+                'message' => 'Anda sudah melakukan absensi keluar.',
+                'data'   => $user,
+                'profile'=> $profileUrl
+            ]);
+        }
+
+        if (in_array($today, $produktif)) {
+            $jamPulang = Carbon::today()
+                ->addHours((int) env('JAM_PULANG_MAX_JAM', 16))
+                ->addMinutes((int) env('JAM_PULANG_MAX_MENIT', 30));
+
+            $jamPulangCepat = Carbon::today()
+                ->addHours((int) env('JAM_PULANG_REAL_JAM', 15))
+                ->addMinutes((int) env('JAM_PULANG_REAL_MENIT', 30));
+
+            if ($now->greaterThan($jamPulang)) {
+                LateEntry::create([
+                    'nis' => $user->nis,
+                    'rfid_id' => $user->rfid_id,
+                    'time' => $now,
+                    'type' => 'Presensi Keluar',
+                    'token' => $token
+                ]);
+
+                return response()->json([
+                    'status' => 'late',
+                    'redirect_url' => url('/late-departure?token=' . $token),
+                    'message' => 'Anda terlambat pulang, silakan isi form keterlambatan.',
+                    'data'   => $user,
+                    'profile'=> $profileUrl
+                ]);
+            } elseif ($now->lessThan($jamPulangCepat)) {
+                LateEntry::create([
+                    'nis' => $user->nis,
+                    'rfid_id' => $user->rfid_id,
+                    'time' => $now,
+                    'type' => 'Presensi Keluar',
+                    'token' => $token
+                ]);
+
+                return response()->json([
+                    'status' => 'early',
+                    'redirect_url' => url('/early-departure?token=' . $token),
+                    'message' => 'Anda pulang lebih awal, silakan isi form alasan.',
+                    'data'   => $user,
+                    'profile'=> $profileUrl
+                ]);
+            } else {
+                $presence->update([
+                    'time_keluar' => $now,
+                    'status_hari' => 'Hari Produktif',
+                    'status_keluar' => 'Tepat Waktu'
+                ]);
+
+                return response()->json([
+                    'status' => 'success',
+                    'message' => 'Absensi pulang berhasil.',
+                    'data'   => $user,
+                    'profile'=> $profileUrl
+                ]);
+            }
+        } elseif (in_array($today, $tambahan)) {
+            $presence->update([
+                'time_keluar' => $now,
+                'status_hari' => 'Hari Non-Produktif',
+                'status_keluar' => 'Tepat Waktu'
+            ]);
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Absensi pulang di hari Non-Produktif berhasil.',
+                'data'   => $user,
+                'profile'=> $profileUrl
+            ]);
+        }
+    }
+
+    return response()->json([
+        'status' => 'failed',
+        'message' => 'Mode absensi tidak valid.',
+        'data'   => $user,
+        'profile'=> $profileUrl
+    ]);
 });
 
 Route::get('/allAbsensi', function(){
@@ -326,301 +563,250 @@ Route::middleware('auth:sanctum')->patch('/linkedCard/{id}', function(Request $r
     }
 });
 
-// Route::post('/absensiMasuk', function(Request $request){
-//     $user = User::where('rfid_id', $request->id)->first();
+// Route::post('/absensiMasuk', function(Request $request) {
+//     $rfid = trim((string) $request->id);
+//     $user = User::where('rfid_id', $rfid)->first();
+    
+//     if (!$user) {
+//         usleep(50000);
+//         $user = User::where('rfid_id', $rfid)->first();
+//     }
 
-//     if($user){
-//         $presences = Presence::where('nis', $user->nis)
-//             ->whereDate('time_masuk', Carbon::today())
-//             ->first();
-        
-//         if(!$presences){
-//             if(Carbon::now()->greaterThan(Carbon::today()->addHours(7)->addMinutes(00)->addSeconds(00))){
-//                 $token = Illuminate\Support\Str::random(40);
-
-//                 LateEntry::create([
-//                     'nis' => $user->nis,
-//                     'rfid_id' => $user->rfid_id,
-//                     'time' => Carbon::now(),
-//                     'type' => 'Presensi Masuk',
-//                     'token' => $token
-//                 ]);
-
-//                 return response()->json([
-//                     'status' => 'late',
-//                     'redirect_url' => url('/late-arrival?token=' . $token),
-//                     'message' => 'Anda terlambat, silakan isi form keterlambatan.'
-//                 ]);
-//             }else{
-//                 Presence::create([
-//                     'nis' => $user->nis,
-//                     'time_masuk' => Carbon::now(),
-//                     'status' => 'Hadir'
-//                 ]);
-
-//                 return response()->json([
-//                     'status' => 'success',
-//                     'message' => 'Absensi masuk berhasil...'
-//                 ]);
-//             }
-//         }else{
-//             return response()->json([
-//                 'status' => 'failed',
-//                 'message' => 'Anda sudah melakukan absensi masuk...'
-//             ]);
-//         }
-//     }else{
+//     if (!$user) {
 //         return response()->json([
 //             'status' => 'failed',
-//             'message' => 'Absensi masuk gagal...'
+//             'message' => 'Absensi masuk gagal, user tidak ditemukan.'
 //         ]);
 //     }
+
+//     $today = Carbon::today()->toDateString();
+
+//     // Ambil data hari untuk bulan dan tahun ini
+//     $hari = Hari::where('bulan', Carbon::now()->month)
+//         ->where('tahun', Carbon::now()->year)
+//         ->first();
+
+//     if (!$hari) {
+//         return response()->json([
+//             'status' => 'failed',
+//             'message' => 'Data hari untuk bulan ini tidak ditemukan.'
+//         ]);
+//     }
+
+//     // Ubah ke array
+//     $libur = $hari->hari_libur;
+//     $produktif = $hari->hari_produktif;
+//     $tambahan = $hari->hari_tambahan;
+
+//     // Cek apakah hari ini libur
+//     if (in_array($today, $libur)) {
+//         return response()->json([
+//             'status' => 'libur',
+//             'message' => 'Hari ini adalah hari libur.'
+//         ]);
+//     }
+
+//     // Cek apakah sudah absen masuk
+//     $presence = Presence::where('nis', $user->nis)
+//         ->whereDate('time_masuk', $today)
+//         ->first();
+
+//     if ($presence) {
+//         return response()->json([
+//             'status' => 'failed',
+//             'message' => 'Anda sudah melakukan absensi masuk.'
+//         ]);
+//     }
+
+//     $now = Carbon::now();
+//     $token = Illuminate\Support\Str::random(40);
+
+//     // Jika hari produktif
+//     if (in_array($today, $produktif)) {
+//         $batasTerlambat = Carbon::today()
+//             ->addHours((int) env('BATAS_TERLAMBAT_JAM', 7))
+//             ->addMinutes((int) env('BATAS_TERLAMBAT_MENIT', 0));
+
+//         if ($now->greaterThan($batasTerlambat)) {
+//             LateEntry::create([
+//                 'nis' => $user->nis,
+//                 'rfid_id' => $user->rfid_id,
+//                 'time' => $now,
+//                 'type' => 'Presensi Masuk',
+//                 'token' => $token
+//             ]);
+
+//             return response()->json([
+//                 'status' => 'late',
+//                 'redirect_url' => url('/late-arrival?token=' . $token),
+//                 'message' => 'Anda terlambat, silakan isi form keterlambatan.'
+//             ]);
+//         } else {
+//             Presence::create([
+//                 'nis' => $user->nis,
+//                 'time_masuk' => $now,
+//                 'status' => 'Hadir'
+//             ]);
+
+//             return response()->json([
+//                 'status' => 'success',
+//                 'message' => 'Absensi masuk berhasil.'
+//             ]);
+//         }
+//     }
+
+//     // Jika hari tambahan
+//     if (in_array($today, $tambahan)) {
+//         LateEntry::create([
+//             'nis' => $user->nis,
+//             'rfid_id' => $user->rfid_id,
+//             'time' => $now,
+//             'type' => 'Presensi Masuk',
+//             'token' => $token
+//         ]);
+
+//         return response()->json([
+//             'status' => 'non_productive',
+//             'redirect_url' => url('/reason-coming?token=' . $token),
+//             'message' => 'Silakan isi form alasan hadir di hari Non-Produktif.'
+//         ]);
+//     }
+
+//     // Kalau tanggal ga masuk ke kategori apapun
+//     return response()->json([
+//         'status' => 'failed',
+//         'message' => 'Hari ini tidak terdaftar sebagai hari produktif, tambahan, atau libur.'
+//     ]);
 // });
 
-Route::post('/absensiMasuk', function(Request $request) {
-    $rfid = trim((string) $request->id);
-    $user = User::where('rfid_id', $rfid)->first();
-    
-    if (!$user) {
-        usleep(200000); // delay 0.2 detik
-        $user = User::where('rfid_id', $rfid)->first();
-    }
+// Route::post('/absensiKeluar', function(Request $request) {
+//     $user = User::where('rfid_id', $request->id)->first();
 
-    if (!$user) {
-        return response()->json([
-            'status' => 'failed',
-            'message' => 'Absensi masuk gagal, user tidak ditemukan.'
-        ]);
-    }
+//     if (!$user) {
+//         return response()->json([
+//             'status' => 'failed',
+//             'message' => 'Absensi pulang gagal, pengguna tidak ditemukan.'
+//         ]);
+//     }
 
-    $today = Carbon::today()->toDateString();
+//     $today = Carbon::today()->toDateString();
 
-    // Ambil data hari untuk bulan dan tahun ini
-    $hari = Hari::where('bulan', Carbon::now()->month)
-        ->where('tahun', Carbon::now()->year)
-        ->first();
+//     // Ambil data hari
+//     $hari = Hari::where('bulan', Carbon::now()->month)
+//         ->where('tahun', Carbon::now()->year)
+//         ->first();
 
-    if (!$hari) {
-        return response()->json([
-            'status' => 'failed',
-            'message' => 'Data hari untuk bulan ini tidak ditemukan.'
-        ]);
-    }
+//     if (!$hari) {
+//         return response()->json([
+//             'status' => 'failed',
+//             'message' => 'Data hari untuk bulan ini tidak ditemukan.'
+//         ]);
+//     }
 
-    // Ubah ke array
-    $libur = $hari->hari_libur;
-    $produktif = $hari->hari_produktif;
-    $tambahan = $hari->hari_tambahan;
+//     $libur = $hari->hari_libur;
+//     $produktif = $hari->hari_produktif;
+//     $tambahan = $hari->hari_tambahan;
 
-    // Cek apakah hari ini libur
-    if (in_array($today, $libur)) {
-        return response()->json([
-            'status' => 'libur',
-            'message' => 'Hari ini adalah hari libur.'
-        ]);
-    }
+//     if (in_array($today, $libur)) {
+//         return response()->json([
+//             'status' => 'libur',
+//             'message' => 'Hari ini adalah hari libur.'
+//         ]);
+//     }
 
-    // Cek apakah sudah absen masuk
-    $presence = Presence::where('nis', $user->nis)
-        ->whereDate('time_masuk', $today)
-        ->first();
+//     $presence = Presence::where('nis', $user->nis)
+//         ->whereDate('time_masuk', $today)
+//         ->whereNotNull('time_masuk')
+//         ->first();
 
-    if ($presence) {
-        return response()->json([
-            'status' => 'failed',
-            'message' => 'Anda sudah melakukan absensi masuk.'
-        ]);
-    }
+//     if (!$presence) {
+//         return response()->json([
+//             'status' => 'failed',
+//             'message' => 'Anda belum melakukan absensi masuk hari ini.'
+//         ]);
+//     }
 
-    $now = Carbon::now();
-    $token = Illuminate\Support\Str::random(40);
+//     if ($presence->time_keluar !== null) {
+//         return response()->json([
+//             'status' => 'failed',
+//             'message' => 'Anda sudah melakukan absensi keluar hari ini.'
+//         ]);
+//     }
 
-    // Jika hari produktif
-    if (in_array($today, $produktif)) {
-        $batasTerlambat = Carbon::today()
-            ->addHours((int) env('BATAS_TERLAMBAT_JAM', 7))
-            ->addMinutes((int) env('BATAS_TERLAMBAT_MENIT', 0));
+//     $now = Carbon::now();
+//     $token = Illuminate\Support\Str::random(40);
 
-        if ($now->greaterThan($batasTerlambat)) {
-            LateEntry::create([
-                'nis' => $user->nis,
-                'rfid_id' => $user->rfid_id,
-                'time' => $now,
-                'type' => 'Presensi Masuk',
-                'token' => $token
-            ]);
-
-            return response()->json([
-                'status' => 'late',
-                'redirect_url' => url('/late-arrival?token=' . $token),
-                'message' => 'Anda terlambat, silakan isi form keterlambatan.'
-            ]);
-        } else {
-            Presence::create([
-                'nis' => $user->nis,
-                'time_masuk' => $now,
-                'status' => 'Hadir'
-            ]);
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Absensi masuk berhasil.'
-            ]);
-        }
-    }
-
-    // Jika hari tambahan
-    if (in_array($today, $tambahan)) {
-        LateEntry::create([
-            'nis' => $user->nis,
-            'rfid_id' => $user->rfid_id,
-            'time' => $now,
-            'type' => 'Presensi Masuk',
-            'token' => $token
-        ]);
-
-        return response()->json([
-            'status' => 'non_productive',
-            'redirect_url' => url('/reason-coming?token=' . $token),
-            'message' => 'Silakan isi form alasan hadir di hari Non-Produktif.'
-        ]);
-    }
-
-    // Kalau tanggal ga masuk ke kategori apapun
-    return response()->json([
-        'status' => 'failed',
-        'message' => 'Hari ini tidak terdaftar sebagai hari produktif, tambahan, atau libur.'
-    ]);
-});
-
-Route::post('/absensiKeluar', function(Request $request) {
-    $user = User::where('rfid_id', $request->id)->first();
-
-    if (!$user) {
-        return response()->json([
-            'status' => 'failed',
-            'message' => 'Absensi pulang gagal, pengguna tidak ditemukan.'
-        ]);
-    }
-
-    $today = Carbon::today()->toDateString();
-
-    // Ambil data hari
-    $hari = Hari::where('bulan', Carbon::now()->month)
-        ->where('tahun', Carbon::now()->year)
-        ->first();
-
-    if (!$hari) {
-        return response()->json([
-            'status' => 'failed',
-            'message' => 'Data hari untuk bulan ini tidak ditemukan.'
-        ]);
-    }
-
-    $libur = $hari->hari_libur;
-    $produktif = $hari->hari_produktif;
-    $tambahan = $hari->hari_tambahan;
-
-    if (in_array($today, $libur)) {
-        return response()->json([
-            'status' => 'libur',
-            'message' => 'Hari ini adalah hari libur.'
-        ]);
-    }
-
-    $presence = Presence::where('nis', $user->nis)
-        ->whereDate('time_masuk', $today)
-        ->whereNotNull('time_masuk')
-        ->first();
-
-    if (!$presence) {
-        return response()->json([
-            'status' => 'failed',
-            'message' => 'Anda belum melakukan absensi masuk hari ini.'
-        ]);
-    }
-
-    if ($presence->time_keluar !== null) {
-        return response()->json([
-            'status' => 'failed',
-            'message' => 'Anda sudah melakukan absensi keluar hari ini.'
-        ]);
-    }
-
-    $now = Carbon::now();
-    $token = Illuminate\Support\Str::random(40);
-
-    if (in_array($today, $produktif)) {
-        $jamPulang = Carbon::today()->addHours(16)->addMinutes(30);
-        $jamPulangCepat = Carbon::today()->addHours(15)->addMinutes(30);
+//     if (in_array($today, $produktif)) {
+//         $jamPulang = Carbon::today()->addHours(16)->addMinutes(30);
+//         $jamPulangCepat = Carbon::today()->addHours(15)->addMinutes(30);
         
-        $jamPulang = Carbon::today()
-            ->addHours((int) env('JAM_PULANG_MAX_JAM', 16))
-            ->addMinutes((int) env('JAM_PULANG_MAX_MENIT', 30));
+//         $jamPulang = Carbon::today()
+//             ->addHours((int) env('JAM_PULANG_MAX_JAM', 16))
+//             ->addMinutes((int) env('JAM_PULANG_MAX_MENIT', 30));
         
-        $jamPulangCepat = Carbon::today()
-            ->addHours((int) env('JAM_PULANG_REAL_JAM', 15))
-            ->addMinutes((int) env('JAM_PULANG_REAL_MENIT', 30));
+//         $jamPulangCepat = Carbon::today()
+//             ->addHours((int) env('JAM_PULANG_REAL_JAM', 15))
+//             ->addMinutes((int) env('JAM_PULANG_REAL_MENIT', 30));
 
-        if ($now->greaterThan($jamPulang)) {
-            LateEntry::create([
-                'nis' => $user->nis,
-                'rfid_id' => $user->rfid_id,
-                'time' => $now,
-                'type' => 'Presensi Keluar',
-                'token' => $token
-            ]);
+//         if ($now->greaterThan($jamPulang)) {
+//             LateEntry::create([
+//                 'nis' => $user->nis,
+//                 'rfid_id' => $user->rfid_id,
+//                 'time' => $now,
+//                 'type' => 'Presensi Keluar',
+//                 'token' => $token
+//             ]);
 
-            return response()->json([
-                'status' => 'late',
-                'redirect_url' => url('/late-departure?token=' . $token),
-                'message' => 'Anda terlambat pulang, silakan isi form keterlambatan.'
-            ]);
-        } elseif ($now->lessThan($jamPulangCepat)) {
-            LateEntry::create([
-                'nis' => $user->nis,
-                'rfid_id' => $user->rfid_id,
-                'time' => $now,
-                'type' => 'Presensi Keluar',
-                'token' => $token
-            ]);
+//             return response()->json([
+//                 'status' => 'late',
+//                 'redirect_url' => url('/late-departure?token=' . $token),
+//                 'message' => 'Anda terlambat pulang, silakan isi form keterlambatan.'
+//             ]);
+//         } elseif ($now->lessThan($jamPulangCepat)) {
+//             LateEntry::create([
+//                 'nis' => $user->nis,
+//                 'rfid_id' => $user->rfid_id,
+//                 'time' => $now,
+//                 'type' => 'Presensi Keluar',
+//                 'token' => $token
+//             ]);
 
-            return response()->json([
-                'status' => 'early',
-                'redirect_url' => url('/early-departure?token=' . $token),
-                'message' => 'Anda pulang lebih awal, silakan isi form alasan pulang lebih awal.'
-            ]);
-        } else {
-            $presence->update([
-                'time_keluar' => $now,
-                'status_hari' => 'Hari Produktif',
-                'status_keluar' => 'Tepat Waktu'
-            ]);
+//             return response()->json([
+//                 'status' => 'early',
+//                 'redirect_url' => url('/early-departure?token=' . $token),
+//                 'message' => 'Anda pulang lebih awal, silakan isi form alasan pulang lebih awal.'
+//             ]);
+//         } else {
+//             $presence->update([
+//                 'time_keluar' => $now,
+//                 'status_hari' => 'Hari Produktif',
+//                 'status_keluar' => 'Tepat Waktu'
+//             ]);
 
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Absensi pulang tepat waktu.'
-            ]);
-        }
-    } elseif (in_array($today, $tambahan)) {
-        // Langsung update tanpa form
-        $presence->update([
-            'time_keluar' => $now,
-            'status_hari' => 'Hari Non-Produktif',
-            'status_keluar' => 'Tepat Waktu'
-        ]);
+//             return response()->json([
+//                 'status' => 'success',
+//                 'message' => 'Absensi pulang tepat waktu.'
+//             ]);
+//         }
+//     } elseif (in_array($today, $tambahan)) {
+//         // Langsung update tanpa form
+//         $presence->update([
+//             'time_keluar' => $now,
+//             'status_hari' => 'Hari Non-Produktif',
+//             'status_keluar' => 'Tepat Waktu'
+//         ]);
 
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Absensi pulang di hari Non-Produktif berhasil.'
-        ]);
-    }
+//         return response()->json([
+//             'status' => 'success',
+//             'message' => 'Absensi pulang di hari Non-Produktif berhasil.'
+//         ]);
+//     }
 
-    return response()->json([
-        'status' => 'failed',
-        'message' => 'Hari ini tidak terdaftar sebagai hari produktif, tambahan, atau libur.'
-    ]);
-});
+//     return response()->json([
+//         'status' => 'failed',
+//         'message' => 'Hari ini tidak terdaftar sebagai hari produktif, tambahan, atau libur.'
+//     ]);
+// });
 
 Route::get('/totalUsers', function(){
     $total = User::count();
