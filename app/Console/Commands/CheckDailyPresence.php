@@ -28,7 +28,8 @@ class CheckDailyPresence extends Command
         $limitTime = env('MAX_MORNING_ENTRY', '08:00');
         $limit = Carbon::createFromFormat('H:i', $limitTime);
 
-        $isProductive = in_array($today->toDateString(), $productiveDays);
+        $prod = in_array($today->toDateString(), $productiveDays);
+        $isProductive = $prod ? true : false;
         $this->info($isProductive ? 'Hari ini adalah hari produktif.' : 'Hari ini bukan hari produktif.');
 
         $users = User::select('nis', 'status_ban')->get();
@@ -46,34 +47,36 @@ class CheckDailyPresence extends Command
                 continue;
             }
 
-            $this->info("Debug: NIS={$nis}, now={$today->toTimeString()}, productive={$isProductive}, banStatus={$user->status_ban}");
+            $productiveText = $isProductive ? 'yes' : 'no';
+            $this->info("Debug: NIS={$nis}, now={$today->toTimeString()}, productive={$productiveText}, banStatus={$user->status_ban}");
 
-            // Jika sudah melewati jam masuk (MAX_MORNING_ENTRY)
-            if ($today->greaterThan($limit) && $isProductive && $user->status_ban !== 'inactive') {
-                // cek izin/sakit
-                $leave = LeaveDocument::where('nis', $nis)
+            $leave = LeaveDocument::where('nis', $nis)
                     ->whereDate('start_date', '<=', $today->toDateString())
                     ->whereDate('end_date', '>=', $today->toDateString())
                     ->first();
 
-                if ($leave) {
-                    Presence::create([
-                        'nis'         => $nis,
-                        'time_masuk'  => $today,
-                        'status'      => $leave->type, // Izin atau Sakit
-                        'status_hari' => 'Hari Produktif',
-                    ]);
-                    $this->info("NIS {$nis} status {$leave->type}.");
-                } else {
-                    // kalau tidak ada izin/sakit → otomatis Alpa
-                    Presence::create([
-                        'nis'         => $nis,
-                        'time_masuk'  => $today,
-                        'status'      => 'Alpa',
-                        'status_hari' => 'Hari Produktif',
-                    ]);
-                    $this->info("NIS {$nis} status Alpa (karena lewat jam {$limitTime} dan tidak ada izin/sakit).");
-                }
+            if ($leave) {
+                Presence::create([
+                    'nis'         => $nis,
+                    'time_masuk'  => $today,
+                    'status'      => $leave->type, // Izin atau Sakit
+                    'status_hari' => $isProductive ? 'Hari Produktif' : 'Hari Non-Produktif',
+                ]);
+
+                $this->info("NIS {$nis} status {$leave->type}.");
+                continue;
+            }
+
+            // Jika sudah melewati jam masuk (MAX_MORNING_ENTRY)
+            if ($today->greaterThan($limit) && $isProductive && $user->status_ban !== 'inactive') {
+                Presence::create([
+                    'nis'         => $nis,
+                    'time_masuk'  => $today,
+                    'status'      => 'Alpa',
+                    'status_hari' => 'Hari Produktif',
+                ]);
+
+                $this->info("NIS {$nis} status Alpa (karena lewat jam {$limitTime} dan tidak ada izin/sakit).");
             }
         }
 

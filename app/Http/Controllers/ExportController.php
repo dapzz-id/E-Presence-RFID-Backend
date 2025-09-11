@@ -21,7 +21,7 @@ class ExportController extends Controller
     public function exportPresence(Request $request)
     {
         // Mengambil parameter dari request
-        $filter = $request->input('filter', 'Hari Ini');
+        $filter = ucfirst(strtolower($request->input('filter', 'Hari Ini')));
         $tab = $request->input('tab', 'all');
         $dateFrom = $request->input('date_from');
         $dateTo = $request->input('date_to');
@@ -37,31 +37,35 @@ class ExportController extends Controller
         
         // Filter berdasarkan waktu
         switch ($filter) {
-            case 'Hari Ini':
-                $query->whereDate('time_masuk', Carbon::today());
-                break;
+            case 'Hari ini':
+                    $start = Carbon::today('Asia/Jakarta')->startOfDay();
+                    $end   = Carbon::today('Asia/Jakarta')->endOfDay();
+                    $query->whereBetween('time_masuk', [$start, $end]);
+                    break;
             case 'Kemarin':
-                $query->whereDate('time_masuk', Carbon::yesterday());
+                $start = Carbon::yesterday('Asia/Jakarta')->startOfDay();
+                $end   = Carbon::yesterday('Asia/Jakarta')->endOfDay();
+                $query->whereBetween('time_masuk', [$start, $end]);
                 break;
-            case 'Minggu Ini':
-                $query->whereBetween('time_masuk', [Carbon::now()->startOfWeek(), Carbon::now()->endOfWeek()]);
+            case 'Minggu ini':
+                $query->whereBetween('time_masuk', [Carbon::now('Asia/Jakarta')->startOfWeek(), Carbon::now('Asia/Jakarta')->endOfWeek()]);
                 break;
-            case 'Minggu Lalu':
-                $query->whereBetween('time_masuk', [Carbon::now()->subWeek()->startOfWeek(), Carbon::now()->subWeek()->endOfWeek()]);
+            case 'Minggu lalu':
+                $query->whereBetween('time_masuk', [Carbon::now('Asia/Jakarta')->subWeek()->startOfWeek(), Carbon::now('Asia/Jakarta')->subWeek()->endOfWeek()]);
                 break;
             case 'Bulan Ini':
-                $query->whereMonth('time_masuk', Carbon::now()->month)
-                      ->whereYear('time_masuk', Carbon::now()->year);
+                $query->whereMonth('time_masuk', Carbon::now('Asia/Jakarta')->month)
+                      ->whereYear('time_masuk', Carbon::now('Asia/Jakarta')->year);
                 break;
-            case 'Bulan Lalu':
-                $query->whereMonth('time_masuk', Carbon::now()->subMonth()->month)
-                      ->whereYear('time_masuk', Carbon::now()->subMonth()->year);
+            case 'Bulan lalu':
+                $query->whereMonth('time_masuk', Carbon::now('Asia/Jakarta')->subMonth()->month)
+                      ->whereYear('time_masuk', Carbon::now('Asia/Jakarta')->subMonth()->year);
                 break;
-            case 'Tahun Ini':
-                $query->whereYear('time_masuk', Carbon::now()->year);
+            case 'Tahun ini':
+                $query->whereYear('time_masuk', Carbon::now('Asia/Jakarta')->year);
                 break;
-            case 'Tahun Lalu':
-                $query->whereYear('time_masuk', Carbon::now()->subYear()->year);
+            case 'Tahun lalu':
+                $query->whereYear('time_masuk', Carbon::now('Asia/Jakarta')->subYear()->year);
                 break;
             case 'Custom':
                 if ($dateFrom && $dateTo) {
@@ -71,11 +75,21 @@ class ExportController extends Controller
         }
         
         // Mengambil data presensi
-        $presences = $query->get();
+        $presences = $query->get()->map(function ($presence) {
+            $tanggal = \Carbon\Carbon::parse($presence->time_masuk)->format('Y-m-d');
+    
+            $izin = \App\Models\LeaveDocument::where('nis', $presence->nis)
+                ->whereDate('start_date', '<=', $tanggal)
+                ->whereDate('end_date', '>=', $tanggal)
+                ->first();
+    
+            $presence->izin_reason = $izin->reason ?? '-';
+            return $presence;
+        });
         
         // Membuat nama file berdasarkan filter dan tab
         $fileName = $this->generateFileName($filter, $tab, $dateFrom, $dateTo);
-        
+
         // Export ke XLSX
         return Excel::download(
             new PresenceMultiSheetExport($filter, $tab, $dateFrom, $dateTo, $presences),
