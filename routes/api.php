@@ -141,7 +141,6 @@ Route::middleware('auth:sanctum')->get('/getMyAccount/{id}', function($id){
                 'persentase' => round($percentHadirNon, 0),
             ];
         }
-        
         /** @var \Illuminate\Filesystem\AwsS3V3Adapter $disk */
         $disk = Storage::disk('s3');
         $url = $disk->temporaryUrl('profile/'.$user->warga_tels->foto_profile, now()->addMinutes(5));
@@ -379,7 +378,13 @@ Route::middleware('auth:sanctum')->patch('/linkedCard/{id}', function(Request $r
 // });
 
 Route::post('/absensiMasuk', function(Request $request) {
-    $user = User::where('rfid_id', $request->id)->first();
+    $rfid = trim((string) $request->id);
+    $user = User::where('rfid_id', $rfid)->first();
+    
+    if (!$user) {
+        usleep(200000); // delay 0.2 detik
+        $user = User::where('rfid_id', $rfid)->first();
+    }
 
     if (!$user) {
         return response()->json([
@@ -546,6 +551,9 @@ Route::post('/absensiKeluar', function(Request $request) {
     $token = Illuminate\Support\Str::random(40);
 
     if (in_array($today, $produktif)) {
+        $jamPulang = Carbon::today()->addHours(16)->addMinutes(30);
+        $jamPulangCepat = Carbon::today()->addHours(15)->addMinutes(30);
+        
         $jamPulang = Carbon::today()
             ->addHours((int) env('JAM_PULANG_MAX_JAM', 16))
             ->addMinutes((int) env('JAM_PULANG_MAX_MENIT', 30));
