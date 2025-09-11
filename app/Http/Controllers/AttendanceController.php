@@ -114,7 +114,7 @@ class AttendanceController extends Controller
         }
 
         // Ambil hasil paginated
-        $results = $query->paginate(10);
+        $results = $query->paginate(10)->withQueryString();
 
         // Hitung bulan sebelumnya
         $previousMonth = $month - 1;
