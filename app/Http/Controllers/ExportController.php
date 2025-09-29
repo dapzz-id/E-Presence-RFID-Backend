@@ -53,7 +53,7 @@ class ExportController extends Controller
             case 'Minggu lalu':
                 $query->whereBetween('time_masuk', [Carbon::now('Asia/Jakarta')->subWeek()->startOfWeek(), Carbon::now('Asia/Jakarta')->subWeek()->endOfWeek()]);
                 break;
-            case 'Bulan ini':
+            case 'Bulan Ini':
                 $query->whereMonth('time_masuk', Carbon::now('Asia/Jakarta')->month)
                       ->whereYear('time_masuk', Carbon::now('Asia/Jakarta')->year);
                 break;

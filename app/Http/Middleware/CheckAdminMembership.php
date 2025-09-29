@@ -16,7 +16,9 @@ class CheckAdminMembership
             return redirect()->route('login')->withErrors(['login' => 'Silakan login terlebih dahulu']);
         }
 
-        if ($user->membership == 0) {
+        // Check if membership is active
+        // Check for 'true' string as defined in migration
+        if ($user->membership !== 'true') {
             Auth::guard('admin')->logout();
             return redirect()->route('login')->withErrors(['login' => 'Akun Anda belum berlangganan pada layanan ini']);
         }

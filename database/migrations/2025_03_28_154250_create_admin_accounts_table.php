@@ -16,12 +16,10 @@ return new class extends Migration
             $table->string('username')->unique();
             $table->text('name');
             $table->string('email');
-            $table->boolean('membership')->default(false);
+            $table->enum('membership', ['true', 'false'])->default('false');
             $table->dateTime('last_membership')->nullable();
             $table->string('password')->index();
             $table->timestamp('last_seen')->nullable();
-            $table->enum('membership', ['true', 'false'])->default('false');
-            $table->dateTime('last_membership')->nullable();
             $table->timestamps();
         });
     }

@@ -881,3 +881,15 @@ Route::middleware('auth:sanctum')->get('/profile', function (Request $request) {
 });
 
 Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
+
+// Face ID API Routes
+Route::prefix('face-recognition')->group(function () {
+    Route::post('/authenticate', [App\Http\Controllers\FaceIdController::class, 'authenticate']);
+    Route::post('/attendance', [App\Http\Controllers\FaceIdController::class, 'attendance']);
+    Route::get('/check-registration', [App\Http\Controllers\FaceIdController::class, 'checkRegistration']);
+});
+
+Route::prefix('face-registration')->group(function () {
+    Route::post('/register', [App\Http\Controllers\FaceIdController::class, 'register']);
+    Route::get('/status', [App\Http\Controllers\FaceIdController::class, 'checkRegistration']);
+});

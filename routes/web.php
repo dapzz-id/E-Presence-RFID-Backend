@@ -179,6 +179,13 @@ Route::prefix('admin')->middleware(['auth:admin', 'check.admin.membership'])->gr
     Route::post('/disconnect-service', [App\Http\Controllers\ConnectionController::class, 'disconnect'])->name('disconnect.service');
 
     Route::get('/akun-siswa/getChart', [AttendanceController::class, 'index'])->name('attendance.index');
+    
+    // Settings Routes
+    Route::get('/settings', [App\Http\Controllers\SettingsController::class, 'index'])->name('settings.index');
+    Route::post('/settings', [App\Http\Controllers\SettingsController::class, 'update'])->name('settings.update');
+    Route::get('/settings/face-id', [App\Http\Controllers\SettingsController::class, 'faceId'])->name('settings.face-id');
+    Route::get('/settings/register-face', [App\Http\Controllers\SettingsController::class, 'registerFace'])->name('settings.register-face');
+    Route::post('/face-id/register', [App\Http\Controllers\SettingsController::class, 'storeFaceId'])->name('face-id.store');
 
     Route::get('/akun-siswa', function (Request $request) {
         if (Auth::guard('admin')->check()) {

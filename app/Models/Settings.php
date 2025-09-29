@@ -14,10 +14,17 @@ class Settings extends Model
         'service',
         'api_key',
         'connected_at',
+        'attendance_method',
+        'face_recognition_enabled',
+        'anti_spoofing_enabled',
+        'face_confidence_threshold',
     ];
     
     protected $casts = [
         'connected_at' => 'datetime',
+        'face_recognition_enabled' => 'boolean',
+        'anti_spoofing_enabled' => 'boolean',
+        'face_confidence_threshold' => 'float',
     ];
     
     public function user()
