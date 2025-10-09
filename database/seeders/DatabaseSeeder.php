@@ -22,7 +22,7 @@ class DatabaseSeeder extends Seeder
         SuperAdmin::factory(2)->create();
         
         // Activate membership for admin account
-        AdminAccount::where('username', 'adminproject')->update(['membership' => 1]);
+        AdminAccount::where('username', 'adminproject')->update(['membership' => 'true']);
 
         $wargaTels1 = WargaTels::factory()->create([
             'nis' => '232410012',

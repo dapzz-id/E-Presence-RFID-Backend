@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\Settings;
 use App\Models\FaceRegistration;
+use App\Models\User;
+use App\Models\WargaTels;
 use Illuminate\Support\Facades\Auth;
 
 class SettingsController extends Controller
@@ -77,7 +79,8 @@ class SettingsController extends Controller
     
     public function registerFace()
     {
-        return view('settings.register-face');
+        $students = WargaTels::orderBy('name')->get();
+        return view('settings.register-face', compact('students'));
     }
     
     public function storeFaceId(Request $request)
@@ -85,13 +88,37 @@ class SettingsController extends Controller
         try {
             $request->validate([
                 'face_images' => 'required|array|min:1|max:3',
-                'face_images.*' => 'required|string'
+                'face_images.*' => 'required|string',
+                'student_nis' => 'required|string|exists:warga_tels,nis'
             ]);
             
-            $userId = Auth::id();
+            $studentNis = $request->student_nis;
             
-            // Hapus registrasi lama jika ada
-            FaceRegistration::where('user_id', $userId)->delete();
+            // Cari atau buat user berdasarkan NIS
+            $student = WargaTels::where('nis', $studentNis)->first();
+            
+            if (!$student) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Siswa dengan NIS tersebut tidak ditemukan di database'
+                ], 404);
+            }
+            
+            $user = User::where('nis', $studentNis)->first();
+            
+            if (!$user) {
+                // Buat user baru jika belum ada
+                $user = User::create([
+                    'nis' => $student->nis,
+                    'username' => strtolower(str_replace(' ', '', $student->name)) . $student->nis,
+                    'email' => strtolower(str_replace(' ', '', $student->name)) . '@student.local',
+                    'password' => bcrypt('password123'), // Default password
+                    'rfid_id' => null // Will be set later if needed
+                ]);
+            }
+            
+            // Hapus registrasi lama jika ada untuk user ini
+            FaceRegistration::where('user_id', $user->id)->delete();
             
             // Simpan registrasi baru - langsung approved
             $faceImages = $request->face_images;
@@ -102,22 +129,28 @@ class SettingsController extends Controller
             }
             
             $registration = FaceRegistration::create([
-                'user_id' => $userId,
+                'user_id' => $user->id,
                 'face_data' => $faceImages[0] ?? null,
                 'face_data_2' => $faceImages[1] ?? null,
                 'face_data_3' => $faceImages[2] ?? null,
                 'status' => 'approved', // Langsung approved
-                'approved_by' => $userId,
+                'approved_by' => Auth::id(),
                 'approved_at' => now(),
                 'anti_spoofing_score' => 0.85,
                 'confidence_score' => 0.90,
                 'notes' => 'Face ID registration via admin panel'
             ]);
             
+            // Get student info (already retrieved above)
+            // $student already available from above
+            
             return response()->json([
                 'success' => true,
-                'message' => 'Face ID berhasil didaftarkan!',
-                'registration_id' => $registration->id
+                'message' => "Face ID berhasil didaftarkan untuk {$student->name}!",
+                'registration_id' => $registration->id,
+                'student_name' => $student->name,
+                'student_nis' => $student->nis,
+                'photos_count' => count($faceImages)
             ]);
             
         } catch (\Exception $e) {
@@ -126,5 +159,126 @@ class SettingsController extends Controller
                 'message' => 'Gagal mendaftarkan Face ID: ' . $e->getMessage()
             ], 500);
         }
+    }
+    
+    public function getRegisteredFaces()
+    {
+        try {
+            $faces = FaceRegistration::with(['user', 'user.warga_tels'])
+                ->where('status', 'approved')
+                ->get()
+                ->map(function ($registration) {
+                    $studentName = $registration->user->warga_tels->name ?? $registration->user->username ?? 'Unknown';
+                    return [
+                        'id' => $registration->id,
+                        'user_id' => $registration->user_id,
+                        'name' => $studentName,
+                        'nis' => $registration->user->nis ?? 'N/A',
+                        'face_data' => $registration->face_data,
+                        'confidence_score' => $registration->confidence_score
+                    ];
+                });
+
+            return response()->json([
+                'success' => true,
+                'faces' => $faces
+            ]);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal mengambil data wajah terdaftar: ' . $e->getMessage()
+            ], 500);
+        }
+    }
+    
+    public function authenticateFace(Request $request)
+    {
+        try {
+            $request->validate([
+                'face_data' => 'required|string',
+                'anti_spoofing_score' => 'required|numeric|min:0|max:1',
+                'confidence_threshold' => 'numeric|min:0|max:1'
+            ]);
+
+            $antiSpoofingScore = $request->anti_spoofing_score;
+            $confidenceThreshold = $request->confidence_threshold ?? 0.7;
+
+            // Anti-spoofing check
+            if ($antiSpoofingScore < 0.7) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Gagal verifikasi anti-spoofing. Gunakan wajah asli.',
+                    'antiSpoofingScore' => $antiSpoofingScore
+                ]);
+            }
+
+            // Simulate face matching (in real implementation, use face recognition library)
+            $registeredFaces = FaceRegistration::with(['user', 'user.warga_tels'])
+                ->where('status', 'approved')
+                ->get();
+
+            foreach ($registeredFaces as $face) {
+                // Simulate face comparison (replace with actual face recognition)
+                $similarity = $this->simulateFaceComparison($request->face_data, $face->face_data);
+                
+                if ($similarity >= $confidenceThreshold) {
+                    // Successful authentication
+                    $user = $face->user;
+                    $studentName = $user->warga_tels->name ?? $user->username ?? 'Unknown';
+                    
+                    // Log attendance (optional)
+                    $this->logAttendance($user->id, 'face_id');
+                    
+                    return response()->json([
+                        'success' => true,
+                        'message' => "Selamat datang, {$studentName}!",
+                        'user' => [
+                            'id' => $user->id,
+                            'name' => $studentName,
+                            'nis' => $user->nis
+                        ],
+                        'confidence' => $similarity,
+                        'antiSpoofingScore' => $antiSpoofingScore,
+                        'type' => 'Face ID Authentication'
+                    ]);
+                }
+            }
+
+            // No match found
+            return response()->json([
+                'success' => false,
+                'message' => 'Wajah tidak dikenali. Pastikan Anda sudah terdaftar.',
+                'confidence' => 0,
+                'antiSpoofingScore' => $antiSpoofingScore
+            ]);
+
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Terjadi kesalahan saat autentikasi: ' . $e->getMessage()
+            ], 500);
+        }
+    }
+    
+    private function simulateFaceComparison($faceData1, $faceData2)
+    {
+        // More realistic simulation - mostly unknown faces
+        // In real implementation, use face recognition library
+        $random = rand(1, 100);
+        
+        if ($random <= 20) {
+            // 20% chance of high similarity (recognized)
+            return rand(75, 95) / 100; // 0.75-0.95
+        } else {
+            // 80% chance of low similarity (not recognized)
+            return rand(30, 65) / 100; // 0.30-0.65
+        }
+    }
+    
+    private function logAttendance($userId, $method)
+    {
+        // Log attendance record (implement based on your attendance system)
+        // This is optional and depends on your attendance tracking requirements
+        \Log::info("Face ID attendance logged for user {$userId} using {$method}");
     }
 }

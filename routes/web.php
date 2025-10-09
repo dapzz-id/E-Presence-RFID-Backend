@@ -92,7 +92,7 @@ Route::post('/', function (Request $request) {
     if (Auth::guard('admin')->attempt($credentials)) {
         $user = Auth::guard('admin')->user();
 
-        if ($user->membership == 1) {
+        if ($user->membership === 'true') {
             return redirect()->route('dashboard')->with('success', 'Login sebagai Admin berhasil!');
         }
 
@@ -186,6 +186,8 @@ Route::prefix('admin')->middleware(['auth:admin', 'check.admin.membership'])->gr
     Route::get('/settings/face-id', [App\Http\Controllers\SettingsController::class, 'faceId'])->name('settings.face-id');
     Route::get('/settings/register-face', [App\Http\Controllers\SettingsController::class, 'registerFace'])->name('settings.register-face');
     Route::post('/face-id/register', [App\Http\Controllers\SettingsController::class, 'storeFaceId'])->name('face-id.store');
+    Route::get('/face-id/registered-faces', [App\Http\Controllers\SettingsController::class, 'getRegisteredFaces'])->name('face-id.registered');
+    Route::post('/face-id/authenticate', [App\Http\Controllers\SettingsController::class, 'authenticateFace'])->name('face-id.authenticate');
 
     Route::get('/akun-siswa', function (Request $request) {
         if (Auth::guard('admin')->check()) {
