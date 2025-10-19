@@ -80,7 +80,20 @@ class SettingsController extends Controller
     
     public function registerFace()
     {
-        $students = WargaTels::orderBy('name')->get();
+        // Get all students
+        $allStudents = WargaTels::orderBy('name')->get();
+        
+        // Get NIS of students who already have Face ID registered
+        $registeredNIS = FaceRegistration::join('users', 'face_registrations.user_id', '=', 'users.id')
+            ->where('face_registrations.status', 'approved')
+            ->pluck('users.nis')
+            ->toArray();
+        
+        // Filter out students who already have Face ID registered
+        $students = $allStudents->filter(function($student) use ($registeredNIS) {
+            return !in_array($student->nis, $registeredNIS);
+        });
+        
         return view('settings.register-face', compact('students'));
     }
     
@@ -249,18 +262,31 @@ class SettingsController extends Controller
                 }
                 
                 // Log attendance (no login session needed for students)
-                $this->logAttendance($user->id, 'face_id');
+                $attendanceResult = $this->logAttendance($user->id, 'face_id');
                 
-                return response()->json([
-                    'success' => true,
-                    'message' => "Absensi berhasil dicatat untuk {$student->name}!",
-                    'user' => [
-                        'id' => $user->id,
-                        'name' => $student->name,
-                        'nis' => $user->nis
-                    ],
-                    'attendance_time' => now()->format('Y-m-d H:i:s')
-                ]);
+                // Handle different attendance results
+                if (is_array($attendanceResult)) {
+                    $attendanceType = $attendanceResult['type'];
+                    $attendanceMessage = $attendanceResult['message'];
+                    
+                    return response()->json([
+                        'success' => true,
+                        'message' => "{$attendanceMessage} untuk {$student->name}!",
+                        'attendance_type' => $attendanceType,
+                        'user' => [
+                            'id' => $user->id,
+                            'name' => $student->name,
+                            'nis' => $user->nis
+                        ],
+                        'attendance_time' => now()->format('Y-m-d H:i:s')
+                    ]);
+                } else {
+                    // Failed to log attendance
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Gagal mencatat absensi untuk {$student->name}"
+                    ], 500);
+                }
             }
             
             // Old format - face_data comparison (kept for backward compatibility)
@@ -400,23 +426,87 @@ class SettingsController extends Controller
                 ->first();
             
             if ($existingPresence) {
-                \Log::info("User {$user->nis} already has attendance record for today");
-                return false; // Already recorded
+                // User already checked in - this is CHECK-OUT
+                if ($existingPresence->time_keluar) {
+                    \Log::info("User {$user->nis} already has check-in and check-out for today");
+                    return [
+                        'type' => 'already_complete',
+                        'message' => 'Anda sudah absen masuk dan keluar hari ini'
+                    ];
+                }
+                
+                // Update with check-out time
+                $existingPresence->update([
+                    'time_keluar' => now()
+                ]);
+                
+                \Log::info("Face ID check-out logged for user {$user->nis} using {$method}");
+                return [
+                    'type' => 'check_out',
+                    'message' => 'Absen keluar berhasil dicatat'
+                ];
             }
             
-            // Create new presence record
+            // Create new presence record - CHECK-IN
             Presence::create([
                 'nis' => $user->nis,
                 'time_masuk' => now(),
-                'status' => 'Hadir'
+                'status' => 'Hadir',
+                'status_hari' => 'Hari Produktif' // Default, adjust based on your logic
             ]);
             
-            \Log::info("Face ID attendance logged for user {$user->nis} using {$method}");
-            return true;
+            \Log::info("Face ID check-in logged for user {$user->nis} using {$method}");
+            return [
+                'type' => 'check_in',
+                'message' => 'Absen masuk berhasil dicatat'
+            ];
             
         } catch (\Exception $e) {
             \Log::error("Error logging attendance: " . $e->getMessage());
             return false;
+        }
+    }
+    
+    public function resetFaceId($nis)
+    {
+        try {
+            // Find user by NIS
+            $user = User::where('nis', $nis)->first();
+            
+            if (!$user) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Siswa dengan NIS tersebut tidak ditemukan'
+                ], 404);
+            }
+            
+            // Get student name
+            $student = WargaTels::where('nis', $nis)->first();
+            $studentName = $student ? $student->name : 'Unknown';
+            
+            // Delete Face ID registration
+            $deleted = FaceRegistration::where('user_id', $user->id)->delete();
+            
+            if ($deleted > 0) {
+                \Log::info("Face ID reset for user {$user->nis} ({$studentName}) by admin " . Auth::id());
+                
+                return response()->json([
+                    'success' => true,
+                    'message' => "Face ID untuk {$studentName} berhasil dihapus. Siswa dapat mendaftar ulang Face ID."
+                ]);
+            } else {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Siswa ini tidak memiliki Face ID yang terdaftar'
+                ], 404);
+            }
+            
+        } catch (\Exception $e) {
+            \Log::error("Error resetting Face ID: " . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'message' => 'Terjadi kesalahan saat menghapus Face ID: ' . $e->getMessage()
+            ], 500);
         }
     }
 }

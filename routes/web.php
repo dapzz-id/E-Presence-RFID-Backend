@@ -189,6 +189,7 @@ Route::prefix('admin')->middleware(['auth:admin', 'check.admin.membership'])->gr
     Route::get('/face-id/registered-faces', [App\Http\Controllers\SettingsController::class, 'getRegisteredFaces'])->name('face-id.registered');
     Route::post('/face-id/authenticate', [App\Http\Controllers\SettingsController::class, 'authenticateFace'])->name('face-id.authenticate');
     Route::get('/api/face-id/users', [App\Http\Controllers\SettingsController::class, 'getFaceIdUsers'])->name('face-id.users');
+    Route::post('/face-id/reset/{nis}', [App\Http\Controllers\SettingsController::class, 'resetFaceId'])->name('face-id.reset');
 
     Route::get('/akun-siswa', function (Request $request) {
         if (Auth::guard('admin')->check()) {
