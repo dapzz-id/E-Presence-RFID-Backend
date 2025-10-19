@@ -7,6 +7,7 @@ use App\Models\Settings;
 use App\Models\FaceRegistration;
 use App\Models\User;
 use App\Models\WargaTels;
+use App\Models\Presence;
 use Illuminate\Support\Facades\Auth;
 
 class SettingsController extends Controller
@@ -87,7 +88,7 @@ class SettingsController extends Controller
     {
         try {
             $request->validate([
-                'face_images' => 'required|array|min:1|max:3',
+                'face_images' => 'required|array|min:1|max:9',
                 'face_images.*' => 'required|string',
                 'student_nis' => 'required|string|exists:warga_tels,nis'
             ]);
@@ -122,23 +123,43 @@ class SettingsController extends Controller
             
             // Simpan registrasi baru - langsung approved
             $faceImages = $request->face_images;
+            $totalPhotos = count($faceImages);
             
-            // Pastikan ada 3 foto (duplikasi jika kurang)
-            while (count($faceImages) < 3) {
-                $faceImages[] = $faceImages[count($faceImages) - 1];
+            // Ambil 3 foto dari 9 foto yang tersedia (foto pertama, tengah, dan terakhir untuk variasi)
+            $selectedPhotos = [];
+            if ($totalPhotos >= 9) {
+                // Ambil foto ke-1, ke-5, dan ke-9 untuk variasi maksimal
+                $selectedPhotos = [
+                    $faceImages[0],  // Foto pertama
+                    $faceImages[4],  // Foto tengah
+                    $faceImages[8]   // Foto terakhir
+                ];
+            } elseif ($totalPhotos >= 3) {
+                // Ambil foto pertama, tengah, dan terakhir
+                $selectedPhotos = [
+                    $faceImages[0],
+                    $faceImages[floor($totalPhotos / 2)],
+                    $faceImages[$totalPhotos - 1]
+                ];
+            } else {
+                // Duplikasi jika kurang dari 3
+                $selectedPhotos = $faceImages;
+                while (count($selectedPhotos) < 3) {
+                    $selectedPhotos[] = $selectedPhotos[count($selectedPhotos) - 1];
+                }
             }
             
             $registration = FaceRegistration::create([
                 'user_id' => $user->id,
-                'face_data' => $faceImages[0] ?? null,
-                'face_data_2' => $faceImages[1] ?? null,
-                'face_data_3' => $faceImages[2] ?? null,
+                'face_data' => $selectedPhotos[0] ?? null,
+                'face_data_2' => $selectedPhotos[1] ?? null,
+                'face_data_3' => $selectedPhotos[2] ?? null,
                 'status' => 'approved', // Langsung approved
                 'approved_by' => Auth::id(),
                 'approved_at' => now(),
                 'anti_spoofing_score' => 0.85,
                 'confidence_score' => 0.90,
-                'notes' => 'Face ID registration via admin panel'
+                'notes' => "Face ID registration via admin panel - {$totalPhotos} photos captured"
             ]);
             
             // Get student info (already retrieved above)
@@ -150,7 +171,8 @@ class SettingsController extends Controller
                 'registration_id' => $registration->id,
                 'student_name' => $student->name,
                 'student_nis' => $student->nis,
-                'photos_count' => count($faceImages)
+                'photos_count' => $totalPhotos,
+                'photos_saved' => 3
             ]);
             
         } catch (\Exception $e) {
@@ -194,6 +216,54 @@ class SettingsController extends Controller
     public function authenticateFace(Request $request)
     {
         try {
+            // Support both old format (face_data) and new format (nis for auto-login)
+            if ($request->has('nis') && $request->has('auto_login')) {
+                // New auto-login format
+                $request->validate([
+                    'nis' => 'required|string|exists:warga_tels,nis',
+                    'auto_login' => 'required|boolean'
+                ]);
+                
+                // Find user by NIS
+                $student = WargaTels::where('nis', $request->nis)->first();
+                
+                if (!$student) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Siswa tidak ditemukan'
+                    ], 404);
+                }
+                
+                // Find or create user account
+                $user = User::where('nis', $request->nis)->first();
+                
+                if (!$user) {
+                    // Create user if not exists
+                    $user = User::create([
+                        'nis' => $student->nis,
+                        'username' => strtolower(str_replace(' ', '', $student->name)) . $student->nis,
+                        'email' => strtolower(str_replace(' ', '', $student->name)) . '@student.local',
+                        'password' => bcrypt('password123'),
+                        'rfid_id' => null
+                    ]);
+                }
+                
+                // Log attendance (no login session needed for students)
+                $this->logAttendance($user->id, 'face_id');
+                
+                return response()->json([
+                    'success' => true,
+                    'message' => "Absensi berhasil dicatat untuk {$student->name}!",
+                    'user' => [
+                        'id' => $user->id,
+                        'name' => $student->name,
+                        'nis' => $user->nis
+                    ],
+                    'attendance_time' => now()->format('Y-m-d H:i:s')
+                ]);
+            }
+            
+            // Old format - face_data comparison (kept for backward compatibility)
             $request->validate([
                 'face_data' => 'required|string',
                 'anti_spoofing_score' => 'required|numeric|min:0|max:1',
@@ -275,10 +345,78 @@ class SettingsController extends Controller
         }
     }
     
+    public function getFaceIdUsers()
+    {
+        try {
+            // Get users with approved face registrations
+            $users = FaceRegistration::with(['user', 'user.warga_tels'])
+                ->where('status', 'approved')
+                ->get()
+                ->map(function ($registration) {
+                    $studentName = $registration->user->warga_tels->name ?? $registration->user->username ?? 'Unknown';
+                    return [
+                        'id' => $registration->user_id,
+                        'name' => $studentName,
+                        'nis' => $registration->user->nis ?? 'N/A',
+                        'face_data' => $registration->face_data,
+                        'face_data_2' => $registration->face_data_2,
+                        'face_data_3' => $registration->face_data_3
+                    ];
+                })
+                ->unique('id') // Remove duplicates by user ID
+                ->values(); // Reset array keys
+
+            return response()->json([
+                'success' => true,
+                'users' => $users,
+                'count' => $users->count()
+            ]);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal mengambil data pengguna Face ID: ' . $e->getMessage(),
+                'users' => [],
+                'count' => 0
+            ], 500);
+        }
+    }
+    
     private function logAttendance($userId, $method)
     {
-        // Log attendance record (implement based on your attendance system)
-        // This is optional and depends on your attendance tracking requirements
-        \Log::info("Face ID attendance logged for user {$userId} using {$method}");
+        try {
+            // Get user with NIS
+            $user = User::find($userId);
+            
+            if (!$user || !$user->nis) {
+                \Log::error("Cannot log attendance: User {$userId} not found or has no NIS");
+                return false;
+            }
+            
+            $today = now()->format('Y-m-d');
+            
+            // Check if already present today
+            $existingPresence = Presence::where('nis', $user->nis)
+                ->whereDate('time_masuk', $today)
+                ->first();
+            
+            if ($existingPresence) {
+                \Log::info("User {$user->nis} already has attendance record for today");
+                return false; // Already recorded
+            }
+            
+            // Create new presence record
+            Presence::create([
+                'nis' => $user->nis,
+                'time_masuk' => now(),
+                'status' => 'Hadir'
+            ]);
+            
+            \Log::info("Face ID attendance logged for user {$user->nis} using {$method}");
+            return true;
+            
+        } catch (\Exception $e) {
+            \Log::error("Error logging attendance: " . $e->getMessage());
+            return false;
+        }
     }
 }
