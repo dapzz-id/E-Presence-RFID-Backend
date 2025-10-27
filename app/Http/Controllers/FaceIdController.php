@@ -7,11 +7,15 @@ use App\Models\User;
 use App\Models\Presence;
 use App\Models\FaceRegistration;
 use App\Models\Settings;
+use App\Models\LateEntry;
+use App\Models\Hari;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Auth;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use App\Services\SPManagementService;
 
 class FaceIdController extends Controller
 {
@@ -19,9 +23,9 @@ class FaceIdController extends Controller
     {
         try {
             $request->validate([
-                'face_data' => 'required|string',
-                'anti_spoofing_score' => 'numeric|min:0|max:1',
-                'confidence_threshold' => 'numeric|min:0.1|max:1.0'
+                'nis' => 'required|string',
+                'mode' => 'required|in:masuk,keluar',
+                'auto_login' => 'boolean'
             ]);
 
             // Check if Face ID is enabled in settings
@@ -33,55 +37,44 @@ class FaceIdController extends Controller
                 ], 403);
             }
 
-            // Anti-spoofing check
-            $antiSpoofingScore = $request->anti_spoofing_score ?? 0;
-            $confidenceThreshold = $settings->face_confidence_threshold ?? 0.7;
+            // Find user by NIS
+            $user = User::where('nis', $request->nis)->first();
             
-            if ($settings->anti_spoofing_enabled && $antiSpoofingScore < 0.7) {
+            if (!$user) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Gagal verifikasi anti-spoofing. Gunakan wajah asli.',
-                    'antiSpoofingScore' => $antiSpoofingScore
-                ], 401);
-            }
-
-            // Get all approved face registrations for comparison
-            $faceRegistrations = FaceRegistration::where('status', 'approved')->get();
-            
-            if ($faceRegistrations->isEmpty()) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Tidak ada Face ID yang terdaftar dalam sistem'
+                    'message' => 'User tidak ditemukan'
                 ], 404);
             }
 
-            // Simple face matching (in real implementation, use proper face recognition)
-            // For demo purposes, we'll simulate face recognition
-            $matchedUser = $this->simulateFaceRecognition($request->face_data, $faceRegistrations);
+            // Check if user has Face ID registered
+            $faceRegistration = FaceRegistration::where('user_id', $user->id)
+                                                ->where('status', 'approved')
+                                                ->first();
             
-            if (!$matchedUser) {
+            if (!$faceRegistration) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Wajah tidak dikenali dalam sistem',
-                    'confidence' => 0
-                ], 401);
+                    'message' => 'Face ID belum terdaftar untuk user ini'
+                ], 403);
             }
 
-            // Process attendance
-            $attendanceResult = $this->processAttendance($matchedUser, $request);
+            // Process attendance based on mode
+            $mode = $request->mode; // 'masuk' or 'keluar'
+            $attendanceResult = $this->processAttendanceWithMode($user, $mode);
             
             return response()->json([
-                'success' => true,
+                'success' => $attendanceResult['success'],
                 'message' => $attendanceResult['message'],
-                'type' => $attendanceResult['type'],
+                'attendance_type' => $attendanceResult['attendance_type'] ?? null,
+                'redirect_url' => $attendanceResult['redirect_url'] ?? null,
+                'show_qr' => $attendanceResult['show_qr'] ?? false,
+                'qr_duration' => 10, // 10 seconds
                 'user' => [
-                    'id' => $matchedUser->id,
-                    'name' => $matchedUser->name,
-                    'nis' => $matchedUser->nis ?? null
-                ],
-                'confidence' => 0.85, // Simulated confidence
-                'antiSpoofingScore' => $antiSpoofingScore,
-                'attendance' => $attendanceResult['attendance'] ?? null
+                    'id' => $user->id,
+                    'name' => $user->warga_tels->name ?? $user->username,
+                    'nis' => $user->nis
+                ]
             ]);
 
         } catch (\Exception $e) {
@@ -329,63 +322,222 @@ class FaceIdController extends Controller
         }
     }
 
-    private function processAttendance($user, $request)
+    private function processAttendanceWithMode($user, $mode)
     {
-        $today = now()->format('Y-m-d');
-        $existingPresence = Presence::where('nis', $user->nis ?? $user->username)
-                                  ->where('tanggal', $today)
-                                  ->first();
-
-        $now = now();
+        $now = Carbon::now();
+        $today = $now->format('Y-m-d');
         $currentTime = $now->format('H:i:s');
+        $nis = $user->nis;
 
-        if ($existingPresence) {
-            // If already checked in but not checked out
-            if ($existingPresence->jam_masuk && !$existingPresence->jam_keluar) {
-                $existingPresence->jam_keluar = $currentTime;
-                $existingPresence->save();
-
-                return [
-                    'type' => 'check_out',
-                    'message' => 'Absen keluar berhasil pada ' . $now->format('H:i'),
-                    'attendance' => [
-                        'check_in' => $existingPresence->jam_masuk,
-                        'check_out' => $existingPresence->jam_keluar,
-                        'date' => $existingPresence->tanggal
-                    ]
-                ];
-            } else {
-                return [
-                    'type' => 'completed',
-                    'message' => 'Anda sudah melakukan absen masuk dan keluar hari ini',
-                    'attendance' => [
-                        'check_in' => $existingPresence->jam_masuk,
-                        'check_out' => $existingPresence->jam_keluar,
-                        'date' => $existingPresence->tanggal
-                    ]
-                ];
-            }
+        // Get hari info
+        $hariData = Hari::where('bulan', $now->month)
+                        ->where('tahun', $now->year)
+                        ->first();
+        
+        $isHariProduktif = false;
+        if ($hariData) {
+            $isHariProduktif = $hariData->isHariProduktif($today);
+            $isHariNonProduktif = $hariData->isHariTambahan($today);
+        } else {
+            // Default: weekday = produktif
+            $isHariProduktif = $now->isWeekday();
+            $isHariNonProduktif = !$isHariProduktif;
         }
 
-        // Create new attendance record
-        $presence = new Presence();
-        $presence->nis = $user->nis ?? $user->username;
-        $presence->tanggal = $today;
-        $presence->jam_masuk = $currentTime;
-        $presence->status = $this->determineAttendanceStatus($currentTime);
-        $presence->save();
+        $statusHari = $isHariProduktif ? 'Hari Produktif' : 'Hari Non-Produktif';
+
+        // Get time limits from env
+        $batasTerlambatJam = env('BATAS_TERLAMBAT_JAM', 7);
+        $batasTerlambatMenit = env('BATAS_TERLAMBAT_MENIT', 0);
+        $jamPulangRealJam = env('JAM_PULANG_REAL_JAM', 15);
+        $jamPulangRealMenit = env('JAM_PULANG_REAL_MENIT', 30);
+        $jamPulangMaxJam = env('JAM_PULANG_MAX_JAM', 16);
+        $jamPulangMaxMenit = env('JAM_PULANG_MAX_MENIT', 30);
+
+        $waktuBatasTerlambat = Carbon::createFromTime($batasTerlambatJam, $batasTerlambatMenit);
+        $waktuPulangReal = Carbon::createFromTime($jamPulangRealJam, $jamPulangRealMenit);
+        $waktuPulangMax = Carbon::createFromTime($jamPulangMaxJam, $jamPulangMaxMenit);
+
+        // Check existing presence
+        $existingPresence = Presence::where('nis', $nis)
+                                    ->whereDate('time_masuk', $today)
+                                    ->first();
+
+        if ($mode === 'masuk') {
+            return $this->handleAbsenMasuk($user, $now, $existingPresence, $isHariProduktif, $statusHari, $waktuBatasTerlambat);
+        } else {
+            return $this->handleAbsenKeluar($user, $now, $existingPresence, $isHariProduktif, $statusHari, $waktuPulangReal, $waktuPulangMax);
+        }
+    }
+
+    private function handleAbsenMasuk($user, $now, $existingPresence, $isHariProduktif, $statusHari, $waktuBatasTerlambat)
+    {
+        $nis = $user->nis;
+        $currentTime = $now->format('H:i:s');
+        $today = $now->format('Y-m-d');
+
+        // Check if already present today
+        if ($existingPresence) {
+            return [
+                'success' => false,
+                'message' => 'Anda sudah melakukan absen masuk hari ini',
+                'attendance_type' => 'already_present'
+            ];
+        }
+
+        // Case: Hari Non-Produktif
+        if (!$isHariProduktif) {
+            // Redirect to form alasan datang
+            $token = Str::random(32);
+            LateEntry::create([
+                'nis' => $nis,
+                'token' => $token,
+                'time' => $now,
+                'type' => 'Presensi Masuk'
+            ]);
+
+            return [
+                'success' => true,
+                'message' => 'Hari ini adalah hari non-produktif. Silakan isi alasan kedatangan.',
+                'attendance_type' => 'non_productive_arrival',
+                'show_qr' => true,
+                'redirect_url' => url('/reason-coming?token=' . $token)
+            ];
+        }
+
+        // Case: Hari Produktif - Check if late
+        $isTerlambat = $now->gt($waktuBatasTerlambat);
+
+        if ($isTerlambat) {
+            // Redirect to form keterlambatan
+            $token = Str::random(32);
+            LateEntry::create([
+                'nis' => $nis,
+                'token' => $token,
+                'time' => $now,
+                'type' => 'Presensi Masuk'
+            ]);
+
+            // Check and send SP if applicable (async in background)
+            try {
+                $spService = app(SPManagementService::class);
+                $spService->checkAndSendSP($nis);
+            } catch (\Exception $e) {
+                Log::error('Failed to check SP', ['error' => $e->getMessage()]);
+            }
+
+            return [
+                'success' => true,
+                'message' => 'Anda terlambat. Silakan isi form keterlambatan.',
+                'attendance_type' => 'late_arrival',
+                'show_qr' => true,
+                'redirect_url' => url('/late-arrival?token=' . $token)
+            ];
+        }
+
+        // Tepat waktu - langsung simpan
+        Presence::create([
+            'nis' => $nis,
+            'time_masuk' => $now,
+            'status' => 'Hadir',
+            'status_hari' => $statusHari
+        ]);
 
         return [
-            'type' => 'check_in',
-            'message' => 'Absen masuk berhasil pada ' . $now->format('H:i') . 
-                        ($presence->status === 'Terlambat' ? ' (Terlambat)' : ' (Tepat waktu)'),
-            'attendance' => [
-                'check_in' => $presence->jam_masuk,
-                'check_out' => null,
-                'date' => $presence->tanggal,
-                'status' => $presence->status
-            ]
+            'success' => true,
+            'message' => 'Absen masuk berhasil!',
+            'attendance_type' => 'check_in',
+            'show_qr' => false
         ];
+    }
+
+    private function handleAbsenKeluar($user, $now, $existingPresence, $isHariProduktif, $statusHari, $waktuPulangReal, $waktuPulangMax)
+    {
+        $nis = $user->nis;
+        $currentTime = $now->format('H:i:s');
+
+        // Check if already checked in
+        if (!$existingPresence) {
+            return [
+                'success' => false,
+                'message' => 'Anda belum melakukan absen masuk hari ini',
+                'attendance_type' => 'not_checked_in'
+            ];
+        }
+
+        // Check if already checked out
+        if ($existingPresence->time_keluar) {
+            return [
+                'success' => false,
+                'message' => 'Anda sudah melakukan absen keluar hari ini',
+                'attendance_type' => 'already_checked_out'
+            ];
+        }
+
+        // Case: Hari Non-Produktif - langsung catat keluar
+        if (!$isHariProduktif) {
+            $existingPresence->update([
+                'time_keluar' => $now,
+                'status_keluar' => 'Tepat Waktu'
+            ]);
+
+            return [
+                'success' => true,
+                'message' => 'Absen keluar berhasil!',
+                'attendance_type' => 'check_out',
+                'show_qr' => false
+            ];
+        }
+
+        // Case: Hari Produktif - Check timing
+        if ($now->lt($waktuPulangReal)) {
+            // Pulang duluan
+            $token = Str::random(32);
+            LateEntry::create([
+                'nis' => $nis,
+                'token' => $token,
+                'time' => $now,
+                'type' => 'Presensi Keluar'
+            ]);
+
+            return [
+                'success' => true,
+                'message' => 'Anda pulang lebih awal. Silakan isi form alasan pulang duluan.',
+                'attendance_type' => 'early_departure',
+                'show_qr' => true,
+                'redirect_url' => url('/early-departure?token=' . $token)
+            ];
+        } elseif ($now->between($waktuPulangReal, $waktuPulangMax)) {
+            // Tepat waktu
+            $existingPresence->update([
+                'time_keluar' => $now,
+                'status_keluar' => 'Tepat Waktu'
+            ]);
+
+            return [
+                'success' => true,
+                'message' => 'Absen keluar berhasil!',
+                'attendance_type' => 'check_out',
+                'show_qr' => false
+            ];
+        } else {
+            // Pulang telat
+            $token = Str::random(32);
+            LateEntry::create([
+                'nis' => $nis,
+                'token' => $token,
+                'time' => $now,
+                'type' => 'Presensi Keluar'
+            ]);
+
+            return [
+                'success' => true,
+                'message' => 'Anda pulang terlambat. Silakan isi form keterlambatan pulang.',
+                'attendance_type' => 'late_departure',
+                'show_qr' => true,
+                'redirect_url' => url('/late-departure?token=' . $token)
+            ];
+        }
     }
 
     private function determineAttendanceStatus($time)

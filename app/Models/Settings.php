@@ -18,6 +18,10 @@ class Settings extends Model
         'face_recognition_enabled',
         'anti_spoofing_enabled',
         'face_confidence_threshold',
+        'sp_enabled',
+        'sp_max_late_per_month',
+        'sp_template',
+        'whatsapp_notification_enabled',
     ];
     
     protected $casts = [
@@ -25,6 +29,9 @@ class Settings extends Model
         'face_recognition_enabled' => 'boolean',
         'anti_spoofing_enabled' => 'boolean',
         'face_confidence_threshold' => 'float',
+        'sp_enabled' => 'boolean',
+        'sp_max_late_per_month' => 'integer',
+        'whatsapp_notification_enabled' => 'boolean',
     ];
     
     public function user()

@@ -21,6 +21,13 @@ class CreateAkunSiswaController extends Controller
      */
     public function showForm()
     {
+        // Ambil admin yang sedang login
+        $admin = auth()->guard('admin')->user();
+        
+        if (!$admin || !$admin->sekolah_id) {
+            return redirect()->route('akun.siswa')->with('error', 'Admin tidak memiliki sekolah yang terdaftar. Silakan hubungi administrator.');
+        }
+        
         // Ambil data siswa yang belum memiliki akun
         $siswa = WargaTels::whereNotIn('nis', function($query) {
             $query->select('nis')
@@ -41,6 +48,7 @@ class CreateAkunSiswaController extends Controller
             'nis' => 'required|exists:warga_tels,nis|unique:users,nis',
             'username' => 'required|string|min:5|max:20|unique:users,username',
             'email' => 'nullable|email|unique:users,email',
+            'no_ortu' => 'nullable|string|max:15',
             'password' => ['required', 'confirmed', Password::min(8)],
         ], [
             'nis.required' => 'NIS harus dipilih',
@@ -50,6 +58,7 @@ class CreateAkunSiswaController extends Controller
             'username.unique' => 'Username sudah digunakan',
             'email.email' => 'Format email tidak valid',
             'email.unique' => 'Email sudah digunakan',
+            'no_ortu.max' => 'Nomor HP orang tua maksimal 15 karakter',
             'password.required' => 'Password harus diisi',
             'password.confirmed' => 'Konfirmasi password tidak cocok',
         ]);
@@ -64,10 +73,31 @@ class CreateAkunSiswaController extends Controller
             $user = new User();
             $user->username = $request->username;
             $user->email = $request->email ?: null;
+            $user->no_ortu = $request->no_ortu ?: null;
             $user->password = Hash::make($request->password);
             $user->nis = $request->nis;
             $user->role = 'siswa';
             $user->status_ban = 'active';
+            
+            // Auto-set sekolah_id dari admin yang login
+            $admin = auth()->guard('admin')->user();
+            if ($admin && $admin->sekolah_id) {
+                $user->sekolah_id = $admin->sekolah_id;
+                \Log::info('Sekolah ID assigned to user', [
+                    'user_nis' => $user->nis,
+                    'sekolah_id' => $admin->sekolah_id,
+                    'admin_id' => $admin->id
+                ]);
+            } else {
+                // Jika admin tidak memiliki sekolah_id, kembalikan error
+                DB::rollBack();
+                \Log::error('Admin tidak memiliki sekolah_id', [
+                    'admin_id' => $admin ? $admin->id : 'not_authenticated',
+                    'sekolah_id' => $admin ? $admin->sekolah_id : 'null'
+                ]);
+                return back()->withInput()->with('error', 'Admin tidak memiliki sekolah yang terdaftar. Silakan hubungi administrator.');
+            }
+            
             $user->save();
             
             DB::commit();

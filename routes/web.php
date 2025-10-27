@@ -16,18 +16,17 @@ use App\Models\AdminAccount;
 use App\Models\Hari;
 use App\Models\Presence;
 use App\Models\User;
-use App\Models\WargaTels;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
-use Maatwebsite\Excel\Facades\Excel;
+use Illuminate\Support\Facades\RateLimiter;
+
 use Intervention\Image\Facades\Image;
 
 Route::get('/', function () {
@@ -190,6 +189,9 @@ Route::prefix('admin')->middleware(['auth:admin', 'check.admin.membership'])->gr
     Route::post('/face-id/authenticate', [App\Http\Controllers\SettingsController::class, 'authenticateFace'])->name('face-id.authenticate');
     Route::get('/api/face-id/users', [App\Http\Controllers\SettingsController::class, 'getFaceIdUsers'])->name('face-id.users');
     Route::post('/face-id/reset/{nis}', [App\Http\Controllers\SettingsController::class, 'resetFaceId'])->name('face-id.reset');
+
+    // SP Settings Routes (integrated with main settings)
+    Route::post('/settings/test-sp', [App\Http\Controllers\SettingsController::class, 'testSP'])->name('settings.test-sp');
 
     Route::get('/akun-siswa', function (Request $request) {
         if (Auth::guard('admin')->check()) {

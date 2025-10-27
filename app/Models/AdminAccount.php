@@ -15,6 +15,17 @@ class AdminAccount extends Authenticatable implements CanResetPassword
 
     protected $guard = 'admin';
     protected $guarded = ['id'];
+
+    protected $fillable = [
+        'username',
+        'name',
+        'email',
+        'sekolah_id',
+        'membership',
+        'last_membership',
+        'password',
+        'last_seen'
+    ];
     protected $dates = ['last_seen'];
 
     protected $hidden = [
@@ -33,5 +44,13 @@ class AdminAccount extends Authenticatable implements CanResetPassword
     public function sendPasswordResetNotification($token)
     {
         $this->notify(new ResetPasswordAdminNotification($token));
+    }
+
+    /**
+     * Get the school that this admin belongs to
+     */
+    public function sekolah()
+    {
+        return $this->belongsTo(Sekolah::class, 'sekolah_id');
     }
 }

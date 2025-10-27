@@ -341,6 +341,7 @@ Route::post('/absensi', function (Request $request) {
                 ->addMinutes((int) env('BATAS_TERLAMBAT_MENIT', 0));
 
             if ($now->greaterThan($batasTerlambat)) {
+                // Create LateEntry
                 LateEntry::create([
                     'nis' => $user->nis,
                     'rfid_id' => $user->rfid_id,
@@ -348,6 +349,22 @@ Route::post('/absensi', function (Request $request) {
                     'type' => 'Presensi Masuk',
                     'token' => $token
                 ]);
+
+                // Create Presence record with status = 'Terlambat'
+                Presence::create([
+                    'nis' => $user->nis,
+                    'time_masuk' => $now,
+                    'status' => 'Terlambat',
+                    'status_hari' => 'Hari Produktif'
+                ]);
+
+                // Auto-trigger SP check for late attendance
+                try {
+                    $spService = app(\App\Services\SPManagementService::class);
+                    $spService->checkAndSendSP($user->nis);
+                } catch (\Exception $e) {
+                    \Log::error("SP check failed for RFID attendance: " . $e->getMessage());
+                }
 
                 return response()->json([
                     'status' => 'late',
