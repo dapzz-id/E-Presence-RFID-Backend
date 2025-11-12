@@ -28,11 +28,6 @@ class User extends Authenticatable implements CanResetPassword
         return $this->belongsTo(Sekolah::class, 'sekolah_id');
     }
 
-    public function notifications()
-    {
-        return $this->hasMany(Notification::class, 'nis', 'nis');
-    }
-
     protected $hidden = [
         'password',
         'remember_token',

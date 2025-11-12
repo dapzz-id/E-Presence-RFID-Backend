@@ -154,6 +154,7 @@ Route::prefix('admin')->middleware(['auth:admin', 'check.admin.membership'])->gr
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
     Route::get('/', function(){
         if (Auth::guard('admin')->check()) {
+            /** @var AdminAccount $user */
             $user = Auth::guard('admin')->user();
             $user->update(['last_seen' => Carbon::now()]);
         }
@@ -195,6 +196,7 @@ Route::prefix('admin')->middleware(['auth:admin', 'check.admin.membership'])->gr
 
     Route::get('/akun-siswa', function (Request $request) {
         if (Auth::guard('admin')->check()) {
+            /** @var AdminAccount $user */
             $user = Auth::guard('admin')->user();
             $user->update(['last_seen' => Carbon::now()]);
         }
@@ -251,6 +253,7 @@ Route::prefix('admin')->middleware(['auth:admin', 'check.admin.membership'])->gr
 
     Route::get('/rfid-connect', function(){
         if (Auth::guard('admin')->check()) {
+            /** @var AdminAccount $user */
             $user = Auth::guard('admin')->user();
             $user->update(['last_seen' => Carbon::now()]);
         }

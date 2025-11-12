@@ -36,17 +36,14 @@ class SettingsController extends Controller
             'face_recognition_enabled' => 'boolean',
             'anti_spoofing_enabled' => 'boolean',
             'face_confidence_threshold' => 'numeric|min:0.1|max:1.0',
-            // SP Settings validation
             'sp_enabled' => 'boolean',
-            'sp_max_late_per_month' => 'integer|min:1|max:31',
-            'whatsapp_notification_enabled' => 'boolean'
-        ], [
-            'sp_max_late_per_month.min' => 'Batas keterlambatan minimal 1 kali',
-            'sp_max_late_per_month.max' => 'Batas keterlambatan maksimal 31 kali'
+            'whatsapp_notification_enabled' => 'boolean',
+            'sp_max_late_per_month' => 'nullable|integer|min:1|max:31'
         ]);
         
         $settings = Settings::first();
         
+                    
         // Logic untuk Face ID settings berdasarkan attendance method
         $faceRecognitionEnabled = false;
         $antiSpoofingEnabled = false;
@@ -60,143 +57,29 @@ class SettingsController extends Controller
         }
         // Jika RFID only, semua Face ID settings tetap false (default)
 
+        // Prepare data untuk update/create
+        $data = [
+            'attendance_method' => $request->attendance_method,
+            'face_recognition_enabled' => $faceRecognitionEnabled,
+            'anti_spoofing_enabled' => $antiSpoofingEnabled,
+            'face_confidence_threshold' => $faceConfidenceThreshold,
+            'sp_enabled' => $request->has('sp_enabled') ? 1 : 0,
+            'whatsapp_notification_enabled' => $request->has('whatsapp_notification_enabled') ? 1 : 0,
+            'sp_max_late_per_month' => $request->sp_max_late_per_month ?? 3
+        ];
+        
         if (!$settings) {
             // Create new settings record
-            $settings = Settings::create([
-                'user_id' => Auth::id(),
-                'attendance_method' => $request->attendance_method,
-                'face_recognition_enabled' => $faceRecognitionEnabled,
-                'anti_spoofing_enabled' => $antiSpoofingEnabled,
-                'face_confidence_threshold' => $faceConfidenceThreshold,
-                'service' => 'face_id',
-                'api_key' => null, // Face ID doesn't need API key
-                'connected_at' => now(),
-                // SP Settings
-                'sp_enabled' => $request->boolean('sp_enabled'),
-                'sp_max_late_per_month' => $request->sp_max_late_per_month ?? 3,
-                'sp_template' => $this->getDefaultSPTemplate(),
-                'whatsapp_notification_enabled' => $request->boolean('whatsapp_notification_enabled')
-            ]);
+            $data['user_id'] = Auth::id();
+            $data['service'] = 'face_id';
+            $data['api_key'] = null; // Face ID doesn't need API key
+            $data['connected_at'] = now();
+            $settings = Settings::create($data);
         } else {
             // Update existing settings
-            $settings->update([
-                'attendance_method' => $request->attendance_method,
-                'face_recognition_enabled' => $faceRecognitionEnabled,
-                'anti_spoofing_enabled' => $antiSpoofingEnabled,
-                'face_confidence_threshold' => $faceConfidenceThreshold,
-                // SP Settings
-                'sp_enabled' => $request->boolean('sp_enabled'),
-                'sp_max_late_per_month' => $request->sp_max_late_per_month ?? 3,
-                'sp_template' => $this->getDefaultSPTemplate(),
-                'whatsapp_notification_enabled' => $request->boolean('whatsapp_notification_enabled')
-            ]);
+            $settings->update($data);
         }
-        
-        Log::info('Settings updated', [
-            'attendance_method' => $request->attendance_method,
-            'sp_enabled' => $settings->sp_enabled,
-            'sp_max_late_per_month' => $settings->sp_max_late_per_month
-        ]);
-        
         return redirect()->route('settings.index')->with('success', 'Pengaturan berhasil disimpan! Menu sidebar telah diperbarui.');
-    }
-    
-    /**
-     * Test pengiriman SP
-     */
-    public function testSP(Request $request)
-    {
-        $request->validate([
-            'test_phone' => 'required|string|max:15'
-        ], [
-            'test_phone.required' => 'Nomor HP test harus diisi',
-            'test_phone.max' => 'Nomor HP maksimal 15 karakter'
-        ]);
-        
-        try {
-            $settings = Settings::first();
-            
-            if (!$settings) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Pengaturan SP belum dikonfigurasi'
-                ], 400);
-            }
-            
-            $whatsappService = app(\App\Services\SidobeWhatsAppService::class);
-            
-            // Format nomor HP
-            $phone = $this->formatPhoneNumber($request->test_phone);
-            
-            // Buat pesan test
-            $testMessage = "🧪 *TEST PENGATURAN SP* 🧪\n\n"
-                         . "Ini adalah pesan test untuk memastikan pengaturan SP berfungsi dengan baik.\n\n"
-                         . "Pengaturan saat ini:\n"
-                         . "• SP Aktif: " . ($settings->sp_enabled ? 'YA' : 'TIDAK') . "\n"
-                         . "• Batas Keterlambatan: " . $settings->sp_max_late_per_month . " kali/bulan\n"
-                         . "• WhatsApp Aktif: " . ($settings->whatsapp_notification_enabled ? 'YA' : 'TIDAK') . "\n\n"
-                         . "Jika Anda menerima pesan ini, berarti sistem SP siap digunakan!\n\n"
-                         . "Terima kasih!";
-            
-            $result = $whatsappService->sendMessage($phone, $testMessage);
-            
-            if ($result['success']) {
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Pesan test berhasil dikirim ke ' . $phone
-                ]);
-            } else {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Gagal mengirim pesan test: ' . ($result['error'] ?? 'Unknown error'),
-                    'details' => $result['details'] ?? 'No details'
-                ], 500);
-            }
-            
-        } catch (\Exception $e) {
-            Log::error('SP Test failed', [
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString()
-            ]);
-            
-            return response()->json([
-                'success' => false,
-                'message' => 'Terjadi kesalahan: ' . $e->getMessage()
-            ], 500);
-        }
-    }
-    
-    /**
-     * Get default SP template
-     */
-    private function getDefaultSPTemplate()
-    {
-        return "Halo {nama} (NIS {nis}, Kelas {kelas}).\n\n"
-             . "Berdasarkan data presensi bulan {bulan} {tahun}, kamu sudah terlambat {jumlah_telat} kali, melebihi batas maksimal {batas_maksimal} kali.\n\n"
-             . "Pesan ini merupakan Surat Peringatan atas keterlambatan kamu. Harap lebih disiplin agar tidak dikenakan sanksi lanjutan sesuai aturan sekolah.\n\n"
-             . "Terima kasih.\n"
-             . "{sekolah}\n"
-             . "–––––––––––";
-    }
-    
-    /**
-     * Format phone number to international format
-     */
-    private function formatPhoneNumber($phone)
-    {
-        // Remove any non-numeric characters
-        $phone = preg_replace('/[^0-9]/', '', $phone);
-        
-        // If starts with 0, replace with +62
-        if (substr($phone, 0, 1) === '0') {
-            $phone = '+62' . substr($phone, 1);
-        }
-        // If doesn't start with +62, add it
-        elseif (!str_starts_with($phone, '+62')) {
-            $phone = '+62' . $phone;
-        }
-        
-        return $phone;
     }
     
     public function faceId()
@@ -784,7 +667,7 @@ class SettingsController extends Controller
             $deleted = FaceRegistration::where('user_id', $user->id)->delete();
             
             if ($deleted > 0) {
-                \Log::info("Face ID reset for user {$user->nis} ({$studentName}) by admin " . Auth::id());
+                Log::info("Face ID reset for user {$user->nis} ({$studentName}) by admin " . Auth::id());
                 
                 return response()->json([
                     'success' => true,
@@ -798,7 +681,7 @@ class SettingsController extends Controller
             }
             
         } catch (\Exception $e) {
-            \Log::error("Error resetting Face ID: " . $e->getMessage());
+            Log::error("Error resetting Face ID: " . $e->getMessage());
             return response()->json([
                 'success' => false,
                 'message' => 'Terjadi kesalahan saat menghapus Face ID: ' . $e->getMessage()
