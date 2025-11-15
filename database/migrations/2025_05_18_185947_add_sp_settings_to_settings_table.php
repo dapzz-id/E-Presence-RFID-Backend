@@ -12,7 +12,7 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('settings', function (Blueprint $table) {
-            $table->boolean('sp_enabled')->default(false)->after('face_confidence_threshold');
+            $table->boolean('sp_enabled')->default(false)->after('api_key');
             $table->integer('sp_max_late_per_month')->default(3)->after('sp_enabled');
             $table->text('sp_template')->nullable()->after('sp_max_late_per_month');
             $table->boolean('whatsapp_notification_enabled')->default(false)->after('sp_template');
